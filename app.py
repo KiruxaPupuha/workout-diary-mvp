@@ -12,8 +12,10 @@ from typing import Annotated, Literal, Optional
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
@@ -45,6 +47,18 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Workout Diary MVP", version="0.1.0", lifespan=lifespan)
+
+# CORS нужен браузерному клиенту из docs/app и GitHub Pages.
+# В .env задайте CORS_ORIGINS через запятую, без завершающего слеша.
+_default_origins = "http://127.0.0.1:8001,http://localhost:8001,http://127.0.0.1:5500,http://localhost:5500"
+cors_origins = [origin.strip().rstrip("/") for origin in os.getenv("CORS_ORIGINS", _default_origins).split(",") if origin.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -445,3 +459,7 @@ def period_stats(
     )
     return {"from": date_from.isoformat() if date_from else None,
             "to": date_to.isoformat() if date_to else None, **result}
+
+# Раздаём визитку и приложение тем же сервером, что и API (порт 8001).
+STATIC_DIR = Path(__file__).with_name("docs")
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="site")

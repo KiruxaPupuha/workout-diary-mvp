@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111827">
+  <meta name="description" content="Личный дневник тренировок">
+  <title>Дневник тренировок — приложение</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#app">Перейти к содержимому</a>
+<header class="topbar">
+  <a class="brand" href="../" aria-label="На главную — о проекте"><span class="brand-mark">W</span><span>WORKOUT<span class="brand-light"> / DIARY</span></span></a>
+  <nav aria-label="Навигация"><a href="../">О проекте</a><button id="logout" class="link-button" hidden>Выйти</button></nav>
+</header>
+<main id="app" class="shell" tabindex="-1">
+  <div class="loading-panel" role="status">Загрузка приложения…</div>
+</main>
+<footer class="footer"><span>Дневник тренировок</span><span id="api-status" role="status">Проверка API…</span></footer>
+<noscript><p class="shell">Для работы приложения необходимо включить JavaScript.</p></noscript>
+<script src="config.js"></script><script src="api.js"></script><script src="app.js?v=20261130-final"></script>
+</body></html>
