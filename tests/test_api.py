@@ -252,3 +252,38 @@ def test_stats_only_own_and_bad_period(client, auth):
     assert client.get("/stats", headers=other).json()["workouts"] == 0
     assert client.get("/stats", params={"from": "2026-12-01", "to": "2026-11-01"}, headers=auth).status_code == 422
     assert client.get("/stats").status_code == 401
+
+
+def test_progress_endpoint_returns_best_weight(client, auth):
+    wid = make_workout(client, auth, workout_date="2026-11-20")
+    eid = make_exercise(client, auth, wid, "Жим")
+    client.post(f"/exercises/{eid}/sets", json={"weight_kg": 50, "reps": 10}, headers=auth)
+    client.post(f"/exercises/{eid}/sets", json={"weight_kg": 70, "reps": 5}, headers=auth)
+    data = client.get(f"/progress/{eid}", headers=auth).json()
+    assert data["exercise"] == "Жим"
+    assert data["points"] == [{"date": "2026-11-20", "best_weight": 70.0, "volume_kg": 850.0}]
+
+
+def test_templates_save_apply_and_are_private(client, auth):
+    wid = make_workout(client, auth)
+    eid = make_exercise(client, auth, wid, "Присед")
+    client.post(f"/exercises/{eid}/sets", json={"weight_kg": 40, "reps": 8}, headers=auth)
+    saved = client.post(f"/templates/from-workout/{wid}", headers=auth)
+    assert saved.status_code == 201
+    tid = saved.json()["id"]
+    applied = client.post(f"/templates/{tid}/apply", headers=auth)
+    assert applied.status_code == 201
+    assert applied.json()["exercises"][0]["sets"][0]["weight_kg"] == 40
+    other = register_and_login(client, "template_other")
+    assert client.post(f"/templates/{tid}/apply", headers=other).status_code == 404
+
+
+def test_reminders_create_ack_and_delete(client, auth):
+    body = {"remind_at": "2026-12-10T18:00:00+03:00", "message": "Тренировка"}
+    created = client.post("/reminders", json=body, headers=auth)
+    assert created.status_code == 201
+    rid = created.json()["id"]
+    assert client.get("/reminders", headers=auth).json()["reminders"][0]["notified"] == 0
+    assert client.post(f"/reminders/{rid}/ack", headers=auth).status_code == 200
+    assert client.get("/reminders", headers=auth).json()["reminders"][0]["notified"] == 1
+    assert client.delete(f"/reminders/{rid}", headers=auth).status_code == 204

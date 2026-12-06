@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: workout-diary
+    runtime: docker
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DB_PATH
+        value: /var/data/workouts.db
+      - key: CORS_ORIGINS
+        value: ""
+    disk:
+      name: workout-diary-data
+      mountPath: /var/data
+      sizeGB: 1

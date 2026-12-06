@@ -1,6 +1,7 @@
 """Дневник тренировок: MVP серверной части (FastAPI + SQLite + JWT)."""
 
 import hashlib
+import json
 import hmac
 import os
 import secrets
@@ -144,6 +145,17 @@ class SetIn(BaseModel):
     def check_values(self):
         if not stats.has_value(self.reps, self.duration_sec, self.distance_m):
             raise ValueError("Укажите повторения, время или дистанцию")
+        return self
+
+
+class ReminderIn(BaseModel):
+    remind_at: datetime
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+    @model_validator(mode="after")
+    def normalize_time(self):
+        if self.remind_at.tzinfo is None:
+            raise ValueError("Укажите дату и время с часовым поясом")
         return self
 
 
@@ -438,6 +450,108 @@ def update_set(set_id: int, body: SetPatch, user=Depends(current_user), conn: sq
 def delete_set(set_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
     own_set(conn, user["id"], set_id)
     conn.execute("DELETE FROM sets WHERE id = ?", (set_id,))
+    conn.commit()
+    return Response(status_code=204)
+
+
+# ---------- прогресс по упражнению (US-9) ----------
+
+@app.get("/progress/{exercise_id}")
+def exercise_progress(exercise_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    exercise = own_exercise(conn, user["id"], exercise_id)
+    rows = conn.execute(
+        """SELECT w.workout_date, MAX(s.weight_kg) AS best_weight,
+                  SUM(CASE WHEN s.weight_kg IS NOT NULL AND s.reps IS NOT NULL THEN s.weight_kg*s.reps ELSE 0 END) AS volume
+           FROM sets s JOIN exercises e ON e.id=s.exercise_id JOIN workouts w ON w.id=e.workout_id
+           WHERE e.name = ? AND w.user_id = ?
+           GROUP BY w.workout_date ORDER BY w.workout_date""",
+        (exercise["name"], user["id"]),
+    ).fetchall()
+    return {"exercise": exercise["name"], "points": [
+        {"date": r["workout_date"], "best_weight": r["best_weight"], "volume_kg": round(r["volume"] or 0, 2)}
+        for r in rows
+    ]}
+
+
+# ---------- шаблоны тренировок (US-10) ----------
+
+@app.get("/templates")
+def list_templates(user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    rows = conn.execute("SELECT * FROM templates WHERE user_id=? ORDER BY created_at DESC, id DESC", (user["id"],)).fetchall()
+    return {"templates": [{"id": r["id"], "title": r["title"], "workout_type": r["workout_type"],
+                           "notes": r["notes"], "exercises": json.loads(r["exercises_json"])} for r in rows]}
+
+
+@app.post("/templates/from-workout/{workout_id}", status_code=201)
+def save_template(workout_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    workout = workout_full(conn, own_workout(conn, user["id"], workout_id))
+    exercises = [{"name": e["name"], "notes": e["notes"], "sets": [
+        {k: st[k] for k in ("weight_kg", "reps", "duration_sec", "distance_m")}
+        for st in e["sets"]
+    ]} for e in workout["exercises"]]
+    cur = conn.execute("INSERT INTO templates(user_id,title,workout_type,notes,exercises_json) VALUES(?,?,?,?,?)",
+                        (user["id"], workout["title"], workout["workout_type"], workout["notes"], json.dumps(exercises, ensure_ascii=False)))
+    conn.commit()
+    return {"id": cur.lastrowid, "title": workout["title"], "exercises": exercises}
+
+
+@app.post("/templates/{template_id}/apply", status_code=201)
+def apply_template(template_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    template = conn.execute("SELECT * FROM templates WHERE id=? AND user_id=?", (template_id, user["id"])).fetchone()
+    if template is None:
+        raise HTTPException(404, "Шаблон не найден")
+    cur = conn.execute("INSERT INTO workouts(user_id,workout_date,title,workout_type,notes) VALUES(?,?,?,?,?)",
+                       (user["id"], date.today().isoformat(), template["title"], template["workout_type"], template["notes"]))
+    wid = cur.lastrowid
+    for pos, ex in enumerate(json.loads(template["exercises_json"]), 1):
+        ec = conn.execute("INSERT INTO exercises(workout_id,name,position,notes) VALUES(?,?,?,?)", (wid, ex["name"], pos, ex.get("notes", "")))
+        eid = ec.lastrowid
+        for number, st in enumerate(ex.get("sets", []), 1):
+            conn.execute("INSERT INTO sets(exercise_id,set_number,weight_kg,reps,duration_sec,distance_m) VALUES(?,?,?,?,?,?)",
+                         (eid, number, st.get("weight_kg"), st.get("reps"), st.get("duration_sec"), st.get("distance_m")))
+    conn.commit()
+    return workout_full(conn, own_workout(conn, user["id"], wid))
+
+
+@app.delete("/templates/{template_id}", status_code=204)
+def delete_template(template_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    cur = conn.execute("DELETE FROM templates WHERE id=? AND user_id=?", (template_id, user["id"]))
+    if not cur.rowcount:
+        raise HTTPException(404, "Шаблон не найден")
+    conn.commit()
+    return Response(status_code=204)
+
+
+# ---------- напоминания (US-11; уведомление в открытом браузере) ----------
+
+@app.get("/reminders")
+def list_reminders(user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    rows = conn.execute("SELECT id,remind_at,message,notified FROM reminders WHERE user_id=? ORDER BY remind_at", (user["id"],)).fetchall()
+    return {"reminders": [dict(r) for r in rows]}
+
+
+@app.post("/reminders", status_code=201)
+def create_reminder(body: ReminderIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    when = body.remind_at.astimezone(timezone.utc).isoformat()
+    cur = conn.execute("INSERT INTO reminders(user_id,remind_at,message) VALUES(?,?,?)", (user["id"], when, body.message))
+    conn.commit()
+    return {"id": cur.lastrowid, "remind_at": when, "message": body.message, "notified": 0}
+
+
+@app.post("/reminders/{reminder_id}/ack")
+def acknowledge_reminder(reminder_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    cur = conn.execute("UPDATE reminders SET notified=1 WHERE id=? AND user_id=?", (reminder_id, user["id"]))
+    if not cur.rowcount:
+        raise HTTPException(404, "Напоминание не найдено")
+    conn.commit()
+    return {"ok": True}
+
+
+@app.delete("/reminders/{reminder_id}", status_code=204)
+def delete_reminder(reminder_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_db)):
+    cur = conn.execute("DELETE FROM reminders WHERE id=? AND user_id=?", (reminder_id, user["id"]))
+    if not cur.rowcount:
+        raise HTTPException(404, "Напоминание не найдено")
     conn.commit()
     return Response(status_code=204)
 

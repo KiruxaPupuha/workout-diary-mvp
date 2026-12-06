@@ -2,11 +2,15 @@ services:
   api:
     build: .
     ports:
-      - "8002:8000"
+      - "8002:10000"
     env_file:
       - .env
+    environment:
+      DB_PATH: /var/data/workouts.db
+      PORT: "10000"
     volumes:
-      - workouts-data:/data
+      - workouts-data:/var/data
     restart: unless-stopped
+
 volumes:
   workouts-data:
